@@ -1,20 +1,20 @@
 # DockDroid
-Android remote control for Docker, plus on-phone containers through Termux.
-Not affiliated with Docker, Inc.
+Jetpack Compose app that runs Docker over SSH. Not affiliated with Docker, Inc.
 
-## Remote Docker (the app)
-1. On a computer running Docker, enable SSH. Your user needs Docker access.
-2. In Termux: `bash scripts/tunnel.sh user@host`
-3. Open the app and tap **Info**.
+## My VM (on the phone, no root)
+1. In Termux: `bash scripts/vm.sh` and choose a password.
+2. Wait until first boot finishes installing Docker.
+3. In the app: **My VM**, enter the password, **Test connection**.
 
-The API call box reaches other Engine API endpoints, e.g.
-`POST /volumes/create {"Name":"data"}`. Interactive exec, attach, image build,
-Compose and streaming events are not supported in the app.
+The VM is emulated, so it is slow. It needs a 64-bit ARM phone, about 2 GB of
+free RAM and several GB of storage.
 
-While the tunnel is open, other apps on the phone can also reach it, and Docker
-access is effectively root on the host. Close it when done. Never expose port
-2375 to a network.
+## My own SSH
+Tap **My own SSH** and enter a Linux server with Docker and password login.
+Your user needs Docker access. The app trusts a server's key on first connect.
 
-## On the phone (no root)
-`bash scripts/local.sh install alpine`, then `bash scripts/local.sh login alpine`.
-This is proot-distro, not a Docker daemon.
+Terminal runs one command at a time (no interactive shells), up to 10 minutes.
+
+## Extras
+`scripts/local.sh` uses proot-distro. `scripts/tunnel.sh` plus
+`cli/dockdroid.py` call the Docker Engine API from Termux.

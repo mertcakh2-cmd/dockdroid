@@ -1,104 +1,137 @@
 package dev.dockdroid
 
-import android.app.Activity
-import android.app.AlertDialog
-import android.net.Uri
 import android.os.Bundle
-import android.widget.*
-import org.json.JSONObject
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import java.io.File
 import kotlin.concurrent.thread
 
-object Logs {
+object Clean {
     init { System.loadLibrary("dockdroid") }
-    external fun demux(data: ByteArray): ByteArray
+    external fun stripAnsi(data: ByteArray): ByteArray
 }
 
-class MainActivity : Activity() {
-    private lateinit var input: EditText
-    private lateinit var output: TextView
+/** One button. %s in the command is replaced by the name box. */
+data class Action(val label: String, val command: String, val danger: Boolean = false)
+
+val actions = listOf(
+    Action("My containers", "docker ps -a"),
+    Action("My images", "docker images"),
+    Action("Download image", "docker pull %s"),
+    Action("Run image", "docker run -d %s"),
+    Action("Start", "docker start %s"),
+    Action("Stop", "docker stop %s"),
+    Action("Logs", "docker logs --tail 200 %s"),
+    Action("Delete container", "docker rm -f %s", true),
+    Action("Delete image", "docker rmi %s", true),
+    Action("Volumes", "docker volume ls"),
+    Action("Networks", "docker network ls"),
+    Action("Status", "docker info"),
+)
+
+class MainActivity : ComponentActivity() {
+    private var host by mutableStateOf("127.0.0.1")
+    private var port by mutableStateOf("2222")
+    private var user by mutableStateOf("dock")
+    private var password by mutableStateOf("")
+    private var output by mutableStateOf("1. Start the VM in Termux\n2. Type your password in Connect\n3. Tap a button")
+    private var busy by mutableStateOf(false)
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(24, 24, 24, 24)
-        }
-        input = EditText(this).apply { hint = "name, ID, image, or: GET /path {json}" }
-        output = TextView(this).apply { setTextIsSelectable(true); text = "Start the tunnel, then tap Info." }
-        root.addView(input)
-
-        row(root, "Containers" to { call("GET", "/containers/json?all=1") },
-            "Images" to { call("GET", "/images/json") },
-            "Info" to { call("GET", "/info") })
-        row(root, "Volumes" to { call("GET", "/volumes") },
-            "Networks" to { call("GET", "/networks") },
-            "Logs" to { call("GET", "/containers/${arg()}/logs?stdout=1&stderr=1&tail=200", logs = true) })
-        row(root, "Run" to { run() },
-            "Start" to { call("POST", "/containers/${arg()}/start") },
-            "Stop" to { call("POST", "/containers/${arg()}/stop") })
-        row(root, "Pull" to { pull() },
-            "Remove" to { confirm("/containers/${arg()}?force=true") },
-            "Rm image" to { confirm("/images/${value()}") })
-        row(root, "API call" to { api() })
-
-        root.addView(ScrollView(this).apply { addView(output) })
-        setContentView(root)
+        val saved = getPreferences(MODE_PRIVATE)
+        host = saved.getString("host", host)!!
+        port = saved.getString("port", port)!!
+        user = saved.getString("user", user)!!
+        setContent { MaterialTheme(colorScheme = darkColorScheme()) { Surface(Modifier.fillMaxSize()) { Screen() } } }
     }
 
-    private fun value() = input.text.toString().trim()
-    private fun arg() = Uri.encode(value())
-
-    private fun row(root: LinearLayout, vararg actions: Pair<String, () -> Unit>) {
-        val line = LinearLayout(this)
-        for ((label, action) in actions) line.addView(Button(this).apply {
-            text = label
-            setOnClickListener { action() }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(line)
-    }
-
-    private fun confirm(path: String) {
-        AlertDialog.Builder(this).setMessage("Remove ${value()}?")
-            .setPositiveButton("Remove") { _, _ -> call("DELETE", path) }
-            .setNegativeButton("Cancel", null).show()
-    }
-
-    private fun pull() {
-        val image = value()
-        val tagged = image.substringAfterLast('/').contains(':') || image.contains('@')
-        call("POST", "/images/create?fromImage=${Uri.encode(image)}" + if (tagged) "" else "&tag=latest")
-    }
-
-    private fun run() = background {
-        val body = JSONObject().put("Image", value()).toString()
-        val made = DockerClient.request("POST", "/containers/create", body)
-        if (made.code != 201) return@background made.text()
-        val id = JSONObject(made.text()).getString("Id")
-        val started = DockerClient.request("POST", "/containers/$id/start", "")
-        "start: ${started.code} ${started.text()}\n$id"
-    }
-
-    private fun api() {
-        val parts = value().split(" ", limit = 3)
-        if (parts.size < 2) { output.text = "Format: METHOD /path {json}"; return }
-        val method = parts[0].uppercase()
-        val send = { call(method, parts[1], parts.getOrElse(2) { "" }) }
-        if (method == "GET") send() else AlertDialog.Builder(this).setMessage("Send ${value()}?")
-            .setPositiveButton("Send") { _, _ -> send() }
-            .setNegativeButton("Cancel", null).show()
-    }
-
-    private fun call(method: String, path: String, json: String = "", logs: Boolean = false) = background {
-        val r = DockerClient.request(method, path, json)
-        val body = if (logs && r.code == 200) String(Logs.demux(r.body)) else r.text()
-        "HTTP ${r.code}\n" + body.replace("},{", "},\n\n{").replace(",\"", ",\n\"")
-    }
-
-    private fun background(work: () -> String) {
-        output.text = "Working..."
+    private fun run(command: String) {
+        getPreferences(MODE_PRIVATE).edit()
+            .putString("host", host).putString("port", port).putString("user", user).apply()
+        busy = true
+        output = "$ $command\nWorking..."
+        val keys = File(filesDir, "known_hosts")
         thread {
-            val result = try { work() } catch (e: Exception) { "Error: ${e.message}" }
-            runOnUiThread { output.text = result.take(100_000) }
+            val result = try {
+                val bytes = SshClient.run(host.trim(), port.toInt(), user.trim(), password, keys, command)
+                String(Clean.stripAnsi(bytes))
+            } catch (e: Exception) {
+                "Could not run: ${e.message}"
+            }
+            runOnUiThread { output = "$ $command\n$result"; busy = false }
         }
     }
+
+    @OptIn(ExperimentalLayoutApi::class)
+    @Composable
+    private fun Screen() {
+        var tab by remember { mutableIntStateOf(0) }
+        var name by remember { mutableStateOf("") }
+        var command by remember { mutableStateOf("") }
+        var pending by remember { mutableStateOf<String?>(null) }
+        Column(Modifier.safeDrawingPadding().padding(16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            TabRow(tab) {
+                listOf("Connect", "Docker", "Terminal").forEachIndexed { i, title ->
+                    Tab(tab == i, onClick = { tab = i }, text = { Text(title) })
+                }
+            }
+            when (tab) {
+                0 -> {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button({ host = "127.0.0.1"; port = "2222"; user = "dock"; password = "" }) { Text("My VM") }
+                        OutlinedButton({ host = ""; port = "22"; user = ""; password = "" }) { Text("My own SSH") }
+                    }
+                    Field("Server address", host) { host = it }
+                    Field("Port", port) { port = it }
+                    Field("User", user) { user = it }
+                    OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(),
+                        label = { Text("Password") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation())
+                    Button({ run("uname -a && docker version") }, enabled = !busy) { Text("Test connection") }
+                    TextButton({ File(filesDir, "known_hosts").delete(); output = "Saved server keys removed." }) {
+                        Text("Forget saved server keys (after rebuilding the VM)")
+                    }
+                }
+                1 -> {
+                    Field("Container or image name", name) { name = it }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        actions.forEach { a ->
+                            Button(enabled = !busy && ("%s" !in a.command || name.isNotBlank()), onClick = {
+                                val quoted = "'" + name.trim().replace("'", "'\\''") + "'"
+                                val full = a.command.replace("%s", quoted)
+                                if (a.danger) pending = full else run(full)
+                            }) { Text(a.label) }
+                        }
+                    }
+                }
+                else -> {
+                    Field("Any Linux command", command) { command = it }
+                    Button({ run(command) }, enabled = !busy && command.isNotBlank()) { Text("Run") }
+                }
+            }
+            SelectionContainer { Text(output, fontFamily = FontFamily.Monospace) }
+        }
+        pending?.let { full ->
+            AlertDialog(onDismissRequest = { pending = null },
+                title = { Text("Are you sure?") }, text = { Text(full) },
+                confirmButton = { TextButton({ pending = null; run(full) }) { Text("Delete") } },
+                dismissButton = { TextButton({ pending = null }) { Text("Cancel") } })
+        }
+    }
+
+    @Composable
+    private fun Field(label: String, value: String, change: (String) -> Unit) =
+        OutlinedTextField(value, change, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true)
 }

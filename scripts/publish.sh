@@ -11,7 +11,7 @@ user=$(gh api user -q .login)
 git config user.name >/dev/null || git config user.name "$user"
 git config user.email >/dev/null || git config user.email "$user@users.noreply.github.com"
 git add .
-git diff --cached --quiet || git commit -m "DockDroid"
+git diff --cached --quiet || git commit -m "Update DockDroid"
 if git remote get-url origin >/dev/null 2>&1; then
     git push -u origin main
 else
